@@ -158,6 +158,145 @@ function formatTel(t: string) {
   return t || "";
 }
 
+
+/* ─── Pisanje .xlsx fajla bez ijedne biblioteke ───
+   .xlsx je ZIP s par XML fajlova. Pišemo ga ručno da ne ovisimo
+   ni o čemu iz npm-a i da build nikad ne pukne na nedostajućem paketu. */
+
+const CRC_TAB = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(b: Uint8Array): number {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < b.length; i++) c = CRC_TAB[(c ^ b[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function zip(fajlovi: { ime: string; data: Uint8Array }[]): Blob {
+  const enc = new TextEncoder();
+  const dijelovi: any[] = [];   // any zbog razlika u TS verzijama oko Uint8Array
+  const centralni: Uint8Array[] = [];
+  let pomak = 0;
+
+  for (const f of fajlovi) {
+    const ime = enc.encode(f.ime);
+    const c = crc32(f.data);
+    const n = f.data.length;
+
+    const lh = new Uint8Array(30 + ime.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint32(14, c, true);
+    lv.setUint32(18, n, true);
+    lv.setUint32(22, n, true);
+    lv.setUint16(26, ime.length, true);
+    lh.set(ime, 30);
+    dijelovi.push(lh, f.data);
+
+    const ch = new Uint8Array(46 + ime.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint32(16, c, true);
+    cv.setUint32(20, n, true);
+    cv.setUint32(24, n, true);
+    cv.setUint16(28, ime.length, true);
+    cv.setUint32(42, pomak, true);
+    ch.set(ime, 46);
+    centralni.push(ch);
+
+    pomak += lh.length + n;
+  }
+
+  const cdVel = centralni.reduce((a, c) => a + c.length, 0);
+  const eo = new Uint8Array(22);
+  const ev = new DataView(eo.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, fajlovi.length, true);
+  ev.setUint16(10, fajlovi.length, true);
+  ev.setUint32(12, cdVel, true);
+  ev.setUint32(16, pomak, true);
+
+  centralni.forEach((c) => dijelovi.push(c));
+  dijelovi.push(eo);
+  return new Blob(dijelovi as BlobPart[], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+}
+
+const xmlEsc = (s: string) =>
+  String(s)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+
+function kol(n: number): string {
+  let s = "";
+  while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = (n - m - 1) / 26; }
+  return s;
+}
+
+/* Gradi .xlsx iz tablice vrijednosti. Broj ide kao broj, tekst kao tekst. */
+function napraviXlsx(redovi: (string | number | null)[][], sirine: number[]): Blob {
+  const enc = new TextEncoder();
+  const u8 = (s: string) => enc.encode(s);
+  const XD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+
+  const cols = sirine.map((w, i) =>
+    `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
+
+  const red = (celije: (string | number | null)[], r: number) => {
+    const c = celije.map((v, i) => {
+      if (v === null || v === undefined || v === "") return "";
+      const ref = `${kol(i + 1)}${r}`;
+      if (typeof v === "number" && isFinite(v))
+        return `<c r="${ref}"><v>${v}</v></c>`;
+      return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(String(v))}</t></is></c>`;
+    }).join("");
+    return `<row r="${r}">${c}</row>`;
+  };
+
+  const sheet = XD +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    `<cols>${cols}</cols><sheetData>` +
+    redovi.map((r, i) => red(r, i + 1)).join("") +
+    "</sheetData></worksheet>";
+
+  return zip([
+    { ime: "[Content_Types].xml", data: u8(XD +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      "</Types>") },
+    { ime: "_rels/.rels", data: u8(XD +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+      "</Relationships>") },
+    { ime: "xl/workbook.xml", data: u8(XD +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>') },
+    { ime: "xl/_rels/workbook.xml.rels", data: u8(XD +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      "</Relationships>") },
+    { ime: "xl/worksheets/sheet1.xml", data: u8(sheet) },
+  ]);
+}
+
 export default function Posta() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [svi, setSvi] = useState<Order[]>([]);
@@ -240,37 +379,31 @@ export default function Posta() {
 
   async function izvezi() {
     if (!aktivni.length) return;
-    setRadi(true); setPoruka(null);
+    setRadi(true); setPoruka(null); setGreska(null);
     try {
-      const ExcelJS = (await import("exceljs")).default;
-      const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet("Sheet1");
-      ws.addRow(ZAGLAVLJE);
-      ws.getRow(1).font = { bold: true };
+      const tablica: (string | number | null)[][] = [ZAGLAVLJE];
       aktivni.forEach((r) => {
-        ws.addRow([
+        tablica.push([
           r.naziv, r.ulica, Number(r.posta) || r.posta, r.mjesto, r.naziv,
           r.telefon, r.id, post.vrsta, Number(r.masa), post.paketa,
           Number(r.iznos), r.opis, null, Number(r.iznos), post.povratnica,
           post.osiguranje, post.otvaranje, post.vikend, post.zamjenska, post.ambalaza,
         ]);
       });
-      [26,30,13,18,20,16,24,14,13,12,12,30,16,15,15,15,22,18,20,18]
-        .forEach((w, i) => { ws.getColumn(i + 1).width = w; });
 
-      const buf = await wb.xlsx.writeBuffer();
-      const b = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const b = napraviXlsx(tablica,
+        [26,30,13,18,20,16,24,14,13,12,12,30,16,15,15,15,22,18,20,18]);
+
       const a = document.createElement("a");
       a.href = URL.createObjectURL(b);
       const d = new Date();
       a.download = `posta-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}.xlsx`;
-      a.click(); URL.revokeObjectURL(a.href);
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       setIzvezen(true);
       setPoruka(`Fajl skinut — ${aktivni.length} pošiljki, otkupnina ${ukupnoOtkup.toFixed(2)} KM.`);
     } catch (e: any) {
-      setGreska(e?.message?.includes("exceljs")
-        ? "Nedostaje paket exceljs. Pokreni: npm install exceljs"
-        : (e?.message || "Greška pri izradi fajla."));
+      setGreska(e?.message || "Greška pri izradi fajla.");
     }
     setRadi(false);
   }
