@@ -148,6 +148,22 @@ function razdvoji(o: Order, mapa: Record<string, Grad>) {
   return { ulica: ulica.trim(), mjesto: mjesto.trim(), sigurno };
 }
 
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const dkey = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const datumO = (o: Order) => new Date(o.confirmed_at || o.created_at);
+
+/* Dijeli listu na n ravnomjernih grupa: 32 na 3 → 11, 11, 10 */
+function podijeli<T>(niz: T[], n: number): T[][] {
+  const out: T[][] = [];
+  let poc = 0;
+  for (let i = 0; i < n && poc < niz.length; i++) {
+    const vel = Math.ceil((niz.length - poc) / (n - i));
+    out.push(niz.slice(poc, poc + vel));
+    poc += vel;
+  }
+  return out;
+}
+
 function formatTel(t: string) {
   const c = (t || "").replace(/\D/g, "");
   let s = c;
@@ -309,6 +325,9 @@ export default function Posta() {
   const [otvPost, setOtvPost] = useState(false);
   const [izvezen, setIzvezen] = useState(false);
   const [nemaKolone, setNemaKolone] = useState(false);
+  const [filterD, setFilterD] = useState<string>("sve");
+  const [sPoslanim, setSPoslanim] = useState(false);
+  const [brFajlova, setBrFajlova] = useState(1);
 
   useEffect(() => {
     try {
@@ -326,11 +345,7 @@ export default function Posta() {
     try {
       const sve = await fetchAll<Order>("orders");
       setSvi(sve);
-      let ima = true;
-      if (sve.length && !("exported_at" in sve[0])) ima = false;
-      setNemaKolone(!ima);
-      const zaSlanje = sve.filter((o) => o.status === "potvrdjena" && (!ima || !o.exported_at));
-      setOrders(zaSlanje);
+      setNemaKolone(sve.length > 0 && !("exported_at" in sve[0]));
     } catch (e: any) {
       setGreska(e?.message || "Greška pri učitavanju.");
     }
@@ -340,6 +355,25 @@ export default function Posta() {
   useEffect(() => { ucitaj(); }, [ucitaj]);
 
   const mapaGradova = useMemo(() => izvediGradove(svi), [svi]);
+
+  const potvrdjene = useMemo(
+    () => svi.filter((o) => o.status === "potvrdjena"), [svi]);
+
+  /* Dostupni datumi — samo oni na kojima stvarno ima nečega */
+  const datumi = useMemo(() => {
+    const m: Record<string, number> = {};
+    potvrdjene
+      .filter((o) => sPoslanim || nemaKolone || !o.exported_at)
+      .forEach((o) => { const k = dkey(datumO(o)); m[k] = (m[k] || 0) + 1; });
+    return Object.entries(m).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [potvrdjene, sPoslanim, nemaKolone]);
+
+  useEffect(() => {
+    let l = potvrdjene;
+    if (!sPoslanim && !nemaKolone) l = l.filter((o) => !o.exported_at);
+    if (filterD !== "sve") l = l.filter((o) => dkey(datumO(o)) === filterD);
+    setOrders(l);
+  }, [potvrdjene, filterD, sPoslanim, nemaKolone]);
 
   useEffect(() => {
     setRedovi(orders.map((o) => {
@@ -381,27 +415,41 @@ export default function Posta() {
     if (!aktivni.length) return;
     setRadi(true); setPoruka(null); setGreska(null);
     try {
-      const tablica: (string | number | null)[][] = [ZAGLAVLJE];
-      aktivni.forEach((r) => {
-        tablica.push([
-          r.naziv, r.ulica, Number(r.posta) || r.posta, r.mjesto, r.naziv,
-          r.telefon, r.id, post.vrsta, Number(r.masa), post.paketa,
-          Number(r.iznos), r.opis, null, Number(r.iznos), post.povratnica,
-          post.osiguranje, post.otvaranje, post.vikend, post.zamjenska, post.ambalaza,
-        ]);
-      });
+      const grupe = podijeli(aktivni, Math.max(1, Math.min(brFajlova, aktivni.length)));
+      const oznaka = filterD !== "sve" ? filterD : dkey(new Date());
 
-      const b = napraviXlsx(tablica,
-        [26,30,13,18,20,16,24,14,13,12,12,30,16,15,15,15,22,18,20,18]);
+      for (let i = 0; i < grupe.length; i++) {
+        const tablica: (string | number | null)[][] = [ZAGLAVLJE];
+        grupe[i].forEach((r) => {
+          tablica.push([
+            r.naziv, r.ulica, Number(r.posta) || r.posta, r.mjesto, r.naziv,
+            r.telefon, r.id, post.vrsta, Number(r.masa), post.paketa,
+            Number(r.iznos), r.opis, null, Number(r.iznos), post.povratnica,
+            post.osiguranje, post.otvaranje, post.vikend, post.zamjenska, post.ambalaza,
+          ]);
+        });
 
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(b);
-      const d = new Date();
-      a.download = `posta-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}.xlsx`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        const b = napraviXlsx(tablica,
+          [26,30,13,18,20,16,24,14,13,12,12,30,16,15,15,15,22,18,20,18]);
+
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(b);
+        a.download = grupe.length > 1
+          ? `posta-${oznaka}-${i + 1}od${grupe.length}.xlsx`
+          : `posta-${oznaka}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        const url = a.href;
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        // razmak da browser ne odbije drugo skidanje
+        if (i < grupe.length - 1) await new Promise((r) => setTimeout(r, 800));
+      }
+
       setIzvezen(true);
-      setPoruka(`Fajl skinut — ${aktivni.length} pošiljki, otkupnina ${ukupnoOtkup.toFixed(2)} KM.`);
+      setPoruka(grupe.length > 1
+        ? `Skinuto ${grupe.length} fajla (${grupe.map((g) => g.length).join(" + ")} pošiljki), otkupnina ${ukupnoOtkup.toFixed(2)} KM.`
+        : `Fajl skinut — ${aktivni.length} pošiljki, otkupnina ${ukupnoOtkup.toFixed(2)} KM.`);
     } catch (e: any) {
       setGreska(e?.message || "Greška pri izradi fajla.");
     }
@@ -469,6 +517,28 @@ export default function Posta() {
         .nt code{background:rgba(0,0,0,.35);padding:2px 7px;border-radius:5px;
           font-family:ui-monospace,monospace;font-size:12px;display:inline-block;margin-top:5px}
 
+        .dt{display:flex;gap:7px;overflow-x:auto;scrollbar-width:none;padding-bottom:3px;margin-top:14px}
+        .dt::-webkit-scrollbar{display:none}
+        .db{flex-shrink:0;background:#141822;border:1px solid #272c3a;color:#79839a;font-family:inherit;
+          font-size:12.5px;font-weight:600;padding:9px 13px;border-radius:9px;cursor:pointer;
+          white-space:nowrap;display:flex;align-items:center;gap:7px}
+        .db:hover{color:#fff;border-color:#3a4254}
+        .db.on{background:#1d4ed8;border-color:#2563eb;color:#fff;font-weight:700}
+        .db b{background:rgba(0,0,0,.28);padding:1px 7px;border-radius:50px;font-size:11px;font-weight:800}
+        .db.on b{background:rgba(255,255,255,.22)}
+        .chk{display:flex;align-items:center;gap:8px;margin-top:13px;cursor:pointer;
+          font-size:12.5px;font-weight:600;color:#79839a;user-select:none}
+        .chk input{width:16px;height:16px;accent-color:#2563eb;cursor:pointer}
+        .chk:hover{color:#e9ecf3}
+        .sp{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:13px;
+          padding-bottom:13px;border-bottom:1px solid #1d212c;width:100%}
+        .spl{font-size:12.5px;font-weight:600;color:#79839a}
+        .spb{display:flex;gap:3px;background:#141822;border:1px solid #272c3a;border-radius:9px;padding:3px}
+        .spg{background:transparent;border:none;color:#79839a;font-family:inherit;font-size:12.5px;
+          font-weight:700;padding:7px 13px;border-radius:6px;cursor:pointer;min-width:36px}
+        .spg.on{background:#272c3a;color:#fff}
+        .spg:disabled{opacity:.3;cursor:not-allowed}
+        .spi{font-size:11.5px;color:#525c73;font-weight:600}
         .c{background:#0e1016;border:1px solid #1d212c;border-radius:17px;padding:17px;margin-bottom:12px}
         @media(min-width:1000px){.c{padding:21px}}
         .ch{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -575,6 +645,36 @@ export default function Posta() {
             </div>
 
             <div className="c">
+              <div className="ct">Datum potvrde</div>
+              <div className="cs">Bira se po danu kada je narudžba potvrđena, ne kada je stigla</div>
+              <div className="dt">
+                <button className={`db${filterD === "sve" ? " on" : ""}`} onClick={() => setFilterD("sve")}>
+                  Sve <b>{datumi.reduce((a, d) => a + d[1], 0)}</b>
+                </button>
+                {datumi.map(([k, n]) => {
+                  const danas = k === dkey(new Date());
+                  const jucer = k === dkey(new Date(Date.now() - 864e5));
+                  const d = new Date(k + "T12:00:00");
+                  const ime = danas ? "Danas" : jucer ? "Jučer"
+                    : `${d.getDate()}.${d.getMonth() + 1}.`;
+                  return (
+                    <button key={k} className={`db${filterD === k ? " on" : ""}`}
+                      onClick={() => setFilterD(k)}>
+                      {ime} <b>{n}</b>
+                    </button>
+                  );
+                })}
+              </div>
+              {!nemaKolone && (
+                <label className="chk">
+                  <input type="checkbox" checked={sPoslanim}
+                    onChange={(e) => setSPoslanim(e.target.checked)} />
+                  Prikaži i one koje sam već poslao
+                </label>
+              )}
+            </div>
+
+            <div className="c">
               <div className="ch" onClick={() => setOtvPost(!otvPost)} style={{ cursor: "pointer" }}>
                 <div>
                   <div className="ct">Postavke pošiljke</div>
@@ -634,8 +734,12 @@ export default function Posta() {
 
             {aktivni.length === 0 && redovi.length === 0 ? (
               <div className="empty">
-                Nema potvrđenih narudžbi za slanje.<br />
-                Potvrdi narudžbe na stranici Narudžbe pa se vrati ovdje.
+                {filterD !== "sve"
+                  ? "Na taj dan nema potvrđenih narudžbi za slanje."
+                  : "Nema potvrđenih narudžbi za slanje."}<br />
+                {filterD !== "sve"
+                  ? "Probaj drugi datum ili klikni Sve."
+                  : "Potvrdi narudžbe na stranici Narudžbe pa se vrati ovdje."}
               </div>
             ) : (
               <>
@@ -697,11 +801,28 @@ export default function Posta() {
                 <div className="act"><div className="acti">
                   {!izvezen ? (
                     <>
+                      <div className="sp">
+                        <span className="spl">Podijeli na:</span>
+                        <div className="spb">
+                          {[1,2,3,4,5].map((n) => (
+                            <button key={n} className={`spg${brFajlova === n ? " on" : ""}`}
+                              disabled={n > aktivni.length}
+                              onClick={() => setBrFajlova(n)}>{n}</button>
+                          ))}
+                        </div>
+                        <span className="spi">
+                          {brFajlova === 1 ? "jedan fajl sa svim pošiljkama"
+                            : `${podijeli(aktivni, Math.min(brFajlova, aktivni.length))
+                                .map((g) => g.length).join(" + ")} pošiljki`}
+                        </span>
+                      </div>
                       <button className="bx" onClick={izvezi}
                         disabled={radi || !aktivni.length || blokirani.length > 0}>
-                        {radi ? "Pravim fajl…"
+                        {radi ? "Pravim fajlove…"
                           : blokirani.length > 0 ? `Ispravi ${blokirani.length} crvenih`
-                          : `↓ Skini .xlsx — ${aktivni.length} pošiljki`}
+                          : brFajlova > 1 && aktivni.length > 1
+                            ? `↓ Skini ${Math.min(brFajlova, aktivni.length)} fajla — ${aktivni.length} pošiljki`
+                            : `↓ Skini .xlsx — ${aktivni.length} pošiljki`}
                       </button>
                       <div className="cs" style={{ flex: "1 1 180px" }}>
                         Otkupnina ukupno <b style={{ color: "#34d399" }}>{ukupnoOtkup.toFixed(2)} KM</b>
