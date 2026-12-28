@@ -328,6 +328,8 @@ export default function Posta() {
   const [filterD, setFilterD] = useState<string>("sve");
   const [sPoslanim, setSPoslanim] = useState(false);
   const [brFajlova, setBrFajlova] = useState(1);
+  const [samPostavio, setSamPostavio] = useState(false);
+  const [potvrdiCiscenje, setPotvrdiCiscenje] = useState(false);
 
   useEffect(() => {
     try {
@@ -368,12 +370,48 @@ export default function Posta() {
     return Object.entries(m).sort((a, b) => b[0].localeCompare(a[0]));
   }, [potvrdjene, sPoslanim, nemaKolone]);
 
+  /* Sve starije od 14 dana ide pod "Starije" da ne zatrpava traku */
+  const granicaK = useMemo(() => dkey(new Date(Date.now() - 14 * 864e5)), []);
+  const noviji = useMemo(() => datumi.filter(([k]) => k >= granicaK), [datumi, granicaK]);
+  const stariji = useMemo(() => datumi.filter(([k]) => k < granicaK), [datumi, granicaK]);
+  const starijihBr = useMemo(() => stariji.reduce((a, d) => a + d[1], 0), [stariji]);
+
+  /* Otvara se na zadnjem danu koji ima pošiljki, ne na svemu od pamtivijeka */
+  useEffect(() => {
+    if (samPostavio || !datumi.length) return;
+    setFilterD(noviji.length ? noviji[0][0] : datumi[0][0]);
+    setSamPostavio(true);
+  }, [datumi, noviji, samPostavio]);
+
   useEffect(() => {
     let l = potvrdjene;
     if (!sPoslanim && !nemaKolone) l = l.filter((o) => !o.exported_at);
-    if (filterD !== "sve") l = l.filter((o) => dkey(datumO(o)) === filterD);
+    if (filterD === "starije") l = l.filter((o) => dkey(datumO(o)) < granicaK);
+    else if (filterD !== "sve") l = l.filter((o) => dkey(datumO(o)) === filterD);
     setOrders(l);
-  }, [potvrdjene, filterD, sPoslanim, nemaKolone]);
+    setPotvrdiCiscenje(false);
+  }, [potvrdjene, filterD, sPoslanim, nemaKolone, granicaK]);
+
+  /* Skida stare s liste — upisuje samo exported_at, status ostaje netaknut
+     pa se ništa u dashboardu i analitici ne mijenja. */
+  async function sakrijStarije() {
+    setRadi(true); setGreska(null); setPoruka(null);
+    try {
+      const ids = orders.map((o) => o.id);
+      const sad = new Date().toISOString();
+      for (let i = 0; i < ids.length; i += 200) {
+        const { error } = await supabase.from("orders")
+          .update({ exported_at: sad }).in("id", ids.slice(i, i + 200));
+        if (error) throw error;
+      }
+      setPoruka(`${ids.length} starih narudžbi sklonjeno s liste. Status im je ostao isti.`);
+      setPotvrdiCiscenje(false);
+      await ucitaj();
+    } catch (e: any) {
+      setGreska(e?.message || "Greška pri označavanju.");
+    }
+    setRadi(false);
+  }
 
   useEffect(() => {
     setRedovi(orders.map((o) => {
@@ -526,6 +564,20 @@ export default function Posta() {
         .db.on{background:#1d4ed8;border-color:#2563eb;color:#fff;font-weight:700}
         .db b{background:rgba(0,0,0,.28);padding:1px 7px;border-radius:50px;font-size:11px;font-weight:800}
         .db.on b{background:rgba(255,255,255,.22)}
+        .db.st{border-color:#5c3f12;color:#fbbf24}
+        .db.st.on{background:#92400e;border-color:#b45309;color:#fff}
+        .old{background:#17110a;border:1px solid #5c3f12;border-radius:12px;padding:14px;margin-top:14px}
+        .oldt{font-size:12.5px;color:#fcd34d;font-weight:500;line-height:1.65}
+        .oldb{background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.35);color:#fbbf24;
+          font-family:inherit;font-size:12.5px;font-weight:700;padding:10px 15px;border-radius:9px;
+          cursor:pointer;margin-top:12px}
+        .oldb:hover{background:rgba(251,191,36,.2)}
+        .oldr{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+        .oldy{background:#b45309;border:none;color:#fff;font-family:inherit;font-size:12.5px;
+          font-weight:700;padding:10px 15px;border-radius:9px;cursor:pointer}
+        .oldn{background:transparent;border:1px solid #3a4254;color:#79839a;font-family:inherit;
+          font-size:12.5px;font-weight:600;padding:10px 15px;border-radius:9px;cursor:pointer}
+        .oldi{font-size:11.5px;color:#92400e;font-weight:600;flex:1 1 180px}
         .chk{display:flex;align-items:center;gap:8px;margin-top:13px;cursor:pointer;
           font-size:12.5px;font-weight:600;color:#79839a;user-select:none}
         .chk input{width:16px;height:16px;accent-color:#2563eb;cursor:pointer}
@@ -648,10 +700,7 @@ export default function Posta() {
               <div className="ct">Datum potvrde</div>
               <div className="cs">Bira se po danu kada je narudžba potvrđena, ne kada je stigla</div>
               <div className="dt">
-                <button className={`db${filterD === "sve" ? " on" : ""}`} onClick={() => setFilterD("sve")}>
-                  Sve <b>{datumi.reduce((a, d) => a + d[1], 0)}</b>
-                </button>
-                {datumi.map(([k, n]) => {
+                {noviji.map(([k, n]) => {
                   const danas = k === dkey(new Date());
                   const jucer = k === dkey(new Date(Date.now() - 864e5));
                   const d = new Date(k + "T12:00:00");
@@ -664,7 +713,39 @@ export default function Posta() {
                     </button>
                   );
                 })}
+                <button className={`db${filterD === "sve" ? " on" : ""}`} onClick={() => setFilterD("sve")}>
+                  Sve <b>{datumi.reduce((a, d) => a + d[1], 0)}</b>
+                </button>
+                {starijihBr > 0 && (
+                  <button className={`db st${filterD === "starije" ? " on" : ""}`}
+                    onClick={() => setFilterD("starije")}>
+                    Starije <b>{starijihBr}</b>
+                  </button>
+                )}
               </div>
+              {filterD === "starije" && orders.length > 0 && (
+                <div className="old">
+                  <div className="oldt">
+                    Ovo su narudžbe starije od 14 dana. Vjerovatno su odavno poslane —
+                    samo ih stranica ne zna jer kolona <b>exported_at</b> nije postojala kad su nastale.
+                  </div>
+                  {!potvrdiCiscenje ? (
+                    <button className="oldb" onClick={() => setPotvrdiCiscenje(true)} disabled={radi}>
+                      Skloni ovih {orders.length} s liste
+                    </button>
+                  ) : (
+                    <div className="oldr">
+                      <button className="oldy" onClick={sakrijStarije} disabled={radi}>
+                        {radi ? "Radim…" : `Da, skloni ovih ${orders.length}`}
+                      </button>
+                      <button className="oldn" onClick={() => setPotvrdiCiscenje(false)} disabled={radi}>
+                        Odustani
+                      </button>
+                      <span className="oldi">Status i zarada ostaju netaknuti — nestaju samo s ove liste.</span>
+                    </div>
+                  )}
+                </div>
+              )}
               {!nemaKolone && (
                 <label className="chk">
                   <input type="checkbox" checked={sPoslanim}
