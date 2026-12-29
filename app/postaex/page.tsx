@@ -16,19 +16,21 @@ type Order = {
   source: string;
   total: number;
   status: string;
+  gift_pack?: boolean | null;
 };
 
 type Red = {
   id: string; src: string;
   naziv: string; ulica: string; posta: string;
   telefon: string; masa: number; opis: string; iznos: number;
-  postaUpitna: boolean; iskljucen: boolean;
+  postaUpitna: boolean; poklon: boolean; iskljucen: boolean;
 };
 
 type Post = {
   masa: number; vrsta: string; paketa: number;
   povratnica: string; osiguranje: string; otvaranje: string;
   vikend: string; zamjenska: string; ambalaza: string;
+  poklonTekst: string;
   maseArtikla: Record<string, number>;
 };
 
@@ -36,6 +38,7 @@ const ZADANO: Post = {
   masa: 2, vrsta: "PAKET", paketa: 1,
   povratnica: "ne", osiguranje: "ne", otvaranje: "da",
   vikend: "ne", zamjenska: "ne", ambalaza: "ne",
+  poklonTekst: "POKLON",
   maseArtikla: {},
 };
 
@@ -363,19 +366,21 @@ export default function Posta() {
   useEffect(() => {
     setRedovi(orders.map((o) => {
       const { posta, skracena, sumnjiva } = ocistiPostu(o.postal_code);
+      const poklon = !!o.gift_pack;
+      const pt = (post.poklonTekst || "POKLON").trim();
       return {
         id: o.id, src: o.source,
         naziv: (o.full_name || "").trim(),
         ulica: (o.address_place || "").trim(),
-        posta, postaUpitna: skracena || sumnjiva,
+        posta, postaUpitna: skracena || sumnjiva, poklon,
         telefon: formatTel(o.phone),
         masa: post.maseArtikla[o.source] ?? post.masa,
-        opis: `1X ${sifraZa(o.source)}`,
+        opis: poklon ? `1X ${pt} 1X ${sifraZa(o.source)}` : `1X ${sifraZa(o.source)}`,
         iznos: Number((o.total || 0).toFixed(2)),
         iskljucen: false,
       };
     }));
-  }, [orders, post.masa, post.maseArtikla, sifraZa]);
+  }, [orders, post.masa, post.maseArtikla, post.poklonTekst, sifraZa]);
 
   const izmijeni = (id: string, polje: keyof Red, v: any) =>
     setRedovi((p) => p.map((r) => r.id === id ? { ...r, [polje]: v } : r));
@@ -397,6 +402,7 @@ export default function Posta() {
   const skraceni = aktivni.filter((r) => r.postaUpitna && !problemi(r).length);
   const ukupnoOtkup = aktivni.reduce((s, r) => s + r.iznos, 0);
   const artikala = new Set(aktivni.map((r) => r.src)).size;
+  const sPoklonom = aktivni.filter((r) => r.poklon).length;
   const srcUIzboru = useMemo(
     () => Array.from(new Set(orders.map((o) => o.source))).sort(), [orders]);
 
@@ -585,6 +591,9 @@ export default function Posta() {
         .oh{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}
         .oi{font-size:14px;font-weight:700;color:#fff}
         .om{font-size:11.5px;color:#525c73;font-weight:500;margin-top:3px}
+        .pk{display:inline-block;margin-left:8px;background:rgba(167,139,250,.14);
+          border:1px solid rgba(167,139,250,.32);color:#c4b5fd;font-size:10px;font-weight:800;
+          padding:2px 8px;border-radius:50px;vertical-align:middle;letter-spacing:.02em}
         .op{font-size:16px;font-weight:800;color:#34d399;white-space:nowrap}
         .og2{display:grid;grid-template-columns:1fr 1fr;gap:9px}
         .og3{display:grid;grid-template-columns:90px 1fr;gap:9px;margin-top:9px}
@@ -659,7 +668,9 @@ export default function Posta() {
               <div className="k">
                 <div className="kl">Za slanje</div>
                 <div className="kv num">{aktivni.length}</div>
-                <div className="ks">pošiljki</div>
+                <div className="ks">
+                  {sPoklonom ? `pošiljki · ${sPoklonom} s poklonom` : "pošiljki"}
+                </div>
               </div>
               <div className="k g">
                 <div className="kl">Otkupnina</div>
@@ -797,6 +808,9 @@ export default function Posta() {
                     <div className="f"><label className="fl">Broj paketa</label>
                       <input className="fi" type="number" value={post.paketa}
                         onChange={(e) => snimiPost({ ...post, paketa: Number(e.target.value) })} /></div>
+                    <div className="f"><label className="fl">Riječ za poklon</label>
+                      <input className="fi" value={post.poklonTekst}
+                        onChange={(e) => snimiPost({ ...post, poklonTekst: e.target.value })} /></div>
                     {([["otvaranje","Otvaranje"],["povratnica","Povratnica"],["osiguranje","Osiguranje"],
                        ["vikend","Vikendom"],["zamjenska","Zamjenska"],["ambalaza","Povrat amb."]] as const)
                       .map(([k, ime]) => (
@@ -859,7 +873,10 @@ export default function Posta() {
                           <span className="tag w">provjeri poštanski broj</span>}
                         <div className="oh">
                           <div style={{ minWidth: 0 }}>
-                            <div className="oi">{r.naziv || "— bez imena —"}</div>
+                            <div className="oi">
+                              {r.naziv || "— bez imena —"}
+                              {r.poklon && <span className="pk">🎁 poklon</span>}
+                            </div>
                             <div className="om">{r.src}</div>
                           </div>
                           <div className="op">{r.iznos.toFixed(2)} KM</div>
