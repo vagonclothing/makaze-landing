@@ -293,6 +293,8 @@ export default function Posta() {
   const [brFajlova, setBrFajlova] = useState(1);
   const [samPostavio, setSamPostavio] = useState(false);
   const [potvrdiCiscenje, setPotvrdiCiscenje] = useState(false);
+  const [fajlovi, setFajlovi] = useState<{ ime: string; blob: Blob; n: number }[]>([]);
+  const [skinuti, setSkinuti] = useState<string[]>([]);
 
   useEffect(() => {
     try {
@@ -360,6 +362,7 @@ export default function Posta() {
     else if (filterD !== "sve") l = l.filter((o) => dkey(datumO(o)) === filterD);
     setOrders(l);
     setPotvrdiCiscenje(false);
+    setFajlovi([]); setSkinuti([]); setIzvezen(false);
   }, [potvrdjene, filterD, sPoslanim, nemaKolone, granicaK]);
 
   /* Adresa ide kako je kupac upisao — pošta sama izvlači grad iz broja */
@@ -406,16 +409,18 @@ export default function Posta() {
   const srcUIzboru = useMemo(
     () => Array.from(new Set(orders.map((o) => o.source))).sort(), [orders]);
 
-  async function izvezi() {
+  /* Preglednik blokira više automatskih skidanja zaredom, pa fajlove
+     samo pripremimo — svaki se skida klikom, a klik se nikad ne blokira. */
+  function izvezi() {
     if (!aktivni.length) return;
     setRadi(true); setPoruka(null); setGreska(null);
     try {
       const grupe = podijeli(aktivni, Math.max(1, Math.min(brFajlova, aktivni.length)));
       const oznaka = filterD !== "sve" && filterD !== "starije" ? filterD : dkey(new Date());
 
-      for (let i = 0; i < grupe.length; i++) {
+      const spremni = grupe.map((g, i) => {
         const tablica: (string | number | null)[][] = [ZAGLAVLJE];
-        grupe[i].forEach((r) => {
+        g.forEach((r) => {
           tablica.push([
             r.naziv, r.ulica, Number(r.posta), null, r.naziv,
             r.telefon, r.id, post.vrsta, Number(r.masa), post.paketa,
@@ -423,27 +428,55 @@ export default function Posta() {
             post.osiguranje, post.otvaranje, post.vikend, post.zamjenska, post.ambalaza,
           ]);
         });
+        return {
+          ime: grupe.length > 1
+            ? `posta-${oznaka}-${i + 1}od${grupe.length}.xlsx`
+            : `posta-${oznaka}.xlsx`,
+          blob: napraviXlsx(tablica, SIRINE),
+          n: g.length,
+        };
+      });
 
-        const b = napraviXlsx(tablica, SIRINE);
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(b);
-        a.download = grupe.length > 1
-          ? `posta-${oznaka}-${i + 1}od${grupe.length}.xlsx`
-          : `posta-${oznaka}.xlsx`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        const url = a.href;
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
-        if (i < grupe.length - 1) await new Promise((r) => setTimeout(r, 800));
-      }
-
+      setFajlovi(spremni);
+      setSkinuti([]);
       setIzvezen(true);
-      setPoruka(grupe.length > 1
-        ? `Skinuto ${grupe.length} fajla (${grupe.map((g) => g.length).join(" + ")} pošiljki), otkupnina ${ukupnoOtkup.toFixed(2)} KM.`
-        : `Fajl skinut — ${aktivni.length} pošiljki, otkupnina ${ukupnoOtkup.toFixed(2)} KM.`);
+      // jedan fajl ne treba klik — preglednik to dozvoljava
+      if (spremni.length === 1) skini(spremni[0]);
     } catch (e: any) {
       setGreska(e?.message || "Greška pri izradi fajla.");
+    }
+    setRadi(false);
+  }
+
+  function skini(f: { ime: string; blob: Blob; n: number }) {
+    const url = URL.createObjectURL(f.blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = f.ime;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 8000);
+    setSkinuti((p) => p.includes(f.ime) ? p : [...p, f.ime]);
+  }
+
+  /* Svi fajlovi odjednom, zapakovani u jedan .zip */
+  async function skiniSve() {
+    if (!fajlovi.length) return;
+    setRadi(true);
+    try {
+      const dijelovi = [];
+      for (const f of fajlovi)
+        dijelovi.push({ ime: f.ime, data: new Uint8Array(await f.blob.arrayBuffer()) });
+      const b = zip(dijelovi);
+      const url = URL.createObjectURL(b);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fajlovi[0].ime.replace(/-1od\d+\.xlsx$/, "").replace(/\.xlsx$/, "") + ".zip";
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 8000);
+      setSkinuti(fajlovi.map((f) => f.ime));
+    } catch (e: any) {
+      setGreska(e?.message || "Greška pri pakovanju.");
     }
     setRadi(false);
   }
@@ -631,6 +664,30 @@ export default function Posta() {
           font-family:inherit;font-size:14px;font-weight:700;padding:14px 20px;border-radius:11px;
           cursor:pointer;flex:1;min-width:200px}
         .bm:disabled{opacity:.4;cursor:not-allowed}
+        .fw{width:100%;background:#0b0d12;border:1px solid #272c3a;border-radius:13px;
+          padding:13px;margin-bottom:13px}
+        .fwh{display:flex;align-items:center;justify-content:space-between;gap:10px;
+          flex-wrap:wrap;margin-bottom:11px}
+        .fwt{font-size:12.5px;font-weight:600;color:#79839a}
+        .fwc{font-size:11px;font-weight:800;color:#fbbf24;background:rgba(251,191,36,.12);
+          padding:3px 9px;border-radius:50px;white-space:nowrap}
+        .fwc.ok{color:#34d399;background:rgba(52,211,153,.12)}
+        .fwl{display:grid;grid-template-columns:1fr;gap:7px}
+        @media(min-width:700px){.fwl{grid-template-columns:1fr 1fr}}
+        .fb{display:flex;align-items:center;gap:10px;background:#141822;border:1px solid #2f3647;
+          border-radius:10px;padding:11px 13px;cursor:pointer;font-family:inherit;text-align:left;
+          transition:all .14s;width:100%}
+        .fb:hover{background:#1a1f2c;border-color:#3f4759}
+        .fb.ok{background:#0c1714;border-color:#1b4a3c}
+        .fbi{font-size:14px;font-weight:800;color:#60a5fa;flex-shrink:0;width:16px}
+        .fb.ok .fbi{color:#34d399}
+        .fbn{flex:1;min-width:0;font-size:12px;font-weight:700;color:#e9ecf3;
+          font-family:ui-monospace,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .fbc{font-size:11px;font-weight:600;color:#525c73;flex-shrink:0;white-space:nowrap}
+        .fz{width:100%;margin-top:9px;background:transparent;border:1px dashed #3a4254;
+          color:#79839a;font-family:inherit;font-size:12px;font-weight:600;padding:10px;
+          border-radius:9px;cursor:pointer}
+        .fz:hover{color:#e9ecf3;border-color:#525c73}
         .empty{background:#0e1016;border:1px dashed #272c3a;border-radius:15px;padding:46px 20px;
           text-align:center;color:#525c73;font-size:13.5px;font-weight:600;line-height:1.7}
         .load{text-align:center;padding:80px 20px;color:#525c73;font-weight:600}
@@ -938,7 +995,7 @@ export default function Posta() {
                         {radi ? "Pravim fajlove…"
                           : blokirani.length > 0 ? `Ispravi ${blokirani.length} crvenih`
                           : brFajlova > 1 && aktivni.length > 1
-                            ? `↓ Skini ${Math.min(brFajlova, aktivni.length)} fajla — ${aktivni.length} pošiljki`
+                            ? `Pripremi ${Math.min(brFajlova, aktivni.length)} fajla — ${aktivni.length} pošiljki`
                             : `↓ Skini .xlsx — ${aktivni.length} pošiljki`}
                       </button>
                       <div className="cs" style={{ flex: "1 1 180px" }}>
@@ -947,12 +1004,43 @@ export default function Posta() {
                     </>
                   ) : (
                     <>
-                      <button className="bm" onClick={oznaciPoslano} disabled={radi}>
+                      {fajlovi.length > 1 && (
+                        <div className="fw">
+                          <div className="fwh">
+                            <span className="fwt">
+                              Fajlovi spremni — klikni svaki da ga skineš
+                            </span>
+                            <span className={`fwc${skinuti.length === fajlovi.length ? " ok" : ""}`}>
+                              skinuto {skinuti.length} od {fajlovi.length}
+                            </span>
+                          </div>
+                          <div className="fwl">
+                            {fajlovi.map((f) => {
+                              const gotov = skinuti.includes(f.ime);
+                              return (
+                                <button key={f.ime} className={`fb${gotov ? " ok" : ""}`}
+                                  onClick={() => skini(f)}>
+                                  <span className="fbi">{gotov ? "✓" : "↓"}</span>
+                                  <span className="fbn">{f.ime}</span>
+                                  <span className="fbc">{f.n} pošiljki</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <button className="fz" onClick={skiniSve} disabled={radi}>
+                            {radi ? "Pakujem…" : "⤓ ili sve odjednom u jednom .zip"}
+                          </button>
+                        </div>
+                      )}
+                      <button className="bm" onClick={oznaciPoslano}
+                        disabled={radi || skinuti.length === 0}>
                         {radi ? "Snimam…" : `✓ Označi ${aktivni.length} kao poslano`}
                       </button>
-                      <button className="bb" onClick={izvezi} disabled={radi}>↓ Skini ponovo</button>
+                      <button className="bb" onClick={izvezi} disabled={radi}>↺ Napravi ponovo</button>
                       <div className="cs" style={{ flex: "1 1 180px" }}>
-                        Klikni tek kad import u poštu prođe kako treba.
+                        {fajlovi.length > 1 && skinuti.length < fajlovi.length
+                          ? `Fali ti još ${fajlovi.length - skinuti.length} fajl${fajlovi.length - skinuti.length === 1 ? "" : "a"}.`
+                          : "Označi tek kad import u poštu prođe kako treba."}
                       </div>
                     </>
                   )}
