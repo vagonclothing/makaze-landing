@@ -19,10 +19,10 @@ type Order = {
 };
 
 type Red = {
-  id: string;
-  naziv: string; ulica: string; posta: string; mjesto: string;
+  id: string; src: string;
+  naziv: string; ulica: string; posta: string;
   telefon: string; masa: number; opis: string; iznos: number;
-  sigurno: boolean; iskljucen: boolean;
+  postaUpitna: boolean; iskljucen: boolean;
 };
 
 type Post = {
@@ -47,22 +47,44 @@ const ZAGLAVLJE = [
   "Zamjenska pošiljka (da/ne)","Povrat ambalaže (da/ne)",
 ];
 
-/* Rezervna lista — koristi se samo dok nema dovoljno narudžbi
-   da se grad izvede iz same baze. Ispravi slobodno ako nešto ne valja. */
-const SJEME: Record<string, string> = {
-  "71000":"Sarajevo","75000":"Tuzla","78000":"Banja Luka","72000":"Zenica",
-  "88000":"Mostar","77000":"Bihać","74000":"Doboj","76100":"Brčko",
-  "76300":"Bijeljina","73000":"Goražde","75300":"Lukavac","75350":"Srebrenik",
-  "75400":"Gračanica","75270":"Živinice","75320":"Gradačac","72250":"Travnik",
-  "71300":"Visoko","88400":"Konjic",
+const SIRINE = [26,30,13,18,20,16,24,14,13,12,12,30,16,15,15,15,22,18,20,18];
+
+/* Šifre artikala — bez imena brenda. Sve je promjenjivo u panelu
+   na stranici, ovo su samo početne vrijednosti. */
+const SIFRE: Record<string, string> = {
+  "mak-4u1": "MAK 4u1",      "makita-4u1": "MAK 4u1",
+  "makita-3u1": "MAK 3u1",   "makita-2u1": "MAK 2u1",
+  "milwaukee-4u1": "MIL 4u1","dewalt-3u1": "DEW 3u1",
+  "makita-busilica": "MAK BUS", "dewalt-busilica": "DEW BUS",
+  "makita-pila": "MAK PIL",  "makita-freza": "MAK FRZ",
+  "makita-puhac": "MAK PUH", "makita-motorka": "MAK MOT",
+  "aku-trimer": "AKU TRM",   "auto-kisobran": "KIS",
+  "zakacke": "ZAK",          "zakacke-mreza": "ZAK",
+  "mini-projektor": "PRJ",   "elektricna-muhalica": "MUH",
+  "usmjerivac-klima": "USM", "klima-ventilator": "VNT",
+  "plan-ishrane": "PLN",     "kitchen-cleaner": "KUH",
+  "wild-tornado": "ODV",     "zastita-stakla": "ZST",
+  "potkapa": "PTK",
 };
 
-async function fetchAll<T>(tabela: string, filtriraj?: (q: any) => any): Promise<T[]> {
+const KRATICE: Record<string, string> = {
+  makita: "MAK", milwaukee: "MIL", dewalt: "DEW", bosch: "BSH", einhell: "EIN",
+};
+
+/* Za artikle koje još nemamo u listi — izvede nešto čitljivo iz slug-a */
+function autoSifra(src: string): string {
+  const d = (src || "").toLowerCase().split(/[-_\s]+/).filter(Boolean);
+  if (!d.length) return "ART";
+  const out = d.map((r) =>
+    KRATICE[r] ? KRATICE[r] : /^\d+u\d+$/.test(r) ? r : r.slice(0, 3).toUpperCase());
+  return out.slice(0, 2).join(" ");
+}
+
+async function fetchAll<T>(tabela: string, ): Promise<T[]> {
   const n = 1000; let od = 0; const sve: T[] = [];
   for (;;) {
-    let q = supabase.from(tabela).select("*");
-    if (filtriraj) q = filtriraj(q);
-    const { data, error } = await q.order("created_at", { ascending: false }).range(od, od + n - 1);
+    const { data, error } = await supabase.from(tabela).select("*")
+      .order("created_at", { ascending: false }).range(od, od + n - 1);
     if (error) throw error;
     if (!data || !data.length) break;
     sve.push(...(data as T[]));
@@ -72,85 +94,22 @@ async function fetchAll<T>(tabela: string, filtriraj?: (q: any) => any): Promise
   return sve;
 }
 
-const kap = (s: string) => s.split(/\s+/).map((w) => w ? w[0].toUpperCase() + w.slice(1) : w).join(" ");
-const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/* Izvodi mapu poštanski broj → grad iz stvarnih narudžbi.
-   Logika: ljudi iz istog mjesta imaju različite ulice ali isti naziv mjesta,
-   pa riječ koja se ponavlja kroz više adresa s istom poštom jeste grad. */
-type Grad = { grad: string; n: number };
-
-function izvediGradove(orders: Order[]): Record<string, Grad> {
-  const grupe: Record<string, string[][]> = {};
-  orders.forEach((o) => {
-    const pb = (o.postal_code || "").trim();
-    if (!pb) return;
-    const rijeci = (o.address_place || "").toLowerCase()
-      .replace(/[.,;:/\\-]/g, " ").split(/\s+/)
-      .filter((w) => w.length > 2 && !/\d/.test(w) &&
-        !["bez","broja","ulica","naselje","bb","put","sokak"].includes(w));
-    if (rijeci.length) (grupe[pb] = grupe[pb] || []).push(rijeci);
-  });
-
-  const mapa: Record<string, Grad> = {};
-  Object.entries(grupe).forEach(([pb, lista]) => {
-    if (lista.length < 2) return;
-    const br: Record<string, number> = {};
-    lista.forEach((r) => {
-      const jed = new Set<string>(r);
-      for (let i = 0; i < r.length - 1; i++) jed.add(r[i] + " " + r[i + 1]);
-      jed.forEach((w) => { br[w] = (br[w] || 0) + 1; });
-    });
-    const kand = Object.entries(br)
-      .filter(([, c]) => c / lista.length >= 0.6)
-      .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length);
-    if (kand.length) mapa[pb] = { grad: kap(kand[0][0]), n: lista.length };
-  });
-  return mapa;
-}
-
-/* Skida naziv grada iz adrese. Ne koristi \\b jer u JS-u ne radi
-   s našim slovima (Šamac, Živinice, Čapljina, Žepče…). */
-function skiniGrad(tekst: string, grad: string): string | null {
-  if (!grad) return null;
-  const t = tekst.toLowerCase(), g = grad.toLowerCase();
-  const i = t.indexOf(g);
-  if (i < 0) return null;
-  const slovo = (c?: string) => !!c && /\p{L}/u.test(c);
-  if (slovo(t[i - 1]) || slovo(t[i + g.length])) return null;
-  return (tekst.slice(0, i) + " " + tekst.slice(i + g.length))
-    .replace(/\s+/g, " ").replace(/^[\s,.\-]+|[\s,.\-]+$/g, "").trim();
-}
-
-function razdvoji(o: Order, mapa: Record<string, Grad>) {
-  const sirovo = (o.address_place || "").trim();
-  const pb = (o.postal_code || "").trim();
-  const izvedeno = mapa[pb];
-  const izPoste = izvedeno?.grad || SJEME[pb] || "";
-  let ulica = sirovo, mjesto = "", sigurno = false;
-
-  const bez = skiniGrad(sirovo, izPoste);
-  if (bez !== null) { ulica = bez; mjesto = izPoste; sigurno = true; }
-  if (!mjesto && sirovo.includes(",")) {
-    const d = sirovo.split(",").map((s) => s.trim()).filter(Boolean);
-    if (d.length >= 2) {
-      const i = d.findIndex((s) => /\d/.test(s));
-      if (i === 0) { ulica = d[0]; mjesto = d.slice(1).join(" "); sigurno = true; }
-      else if (i > 0) { mjesto = d.slice(0, i).join(" "); ulica = d.slice(i).join(" "); sigurno = true; }
-    }
-  }
-  if (!mjesto && izPoste) {
-    mjesto = izPoste; ulica = sirovo;
-    // grad izveden iz vlastite baze s 3+ narudžbe je pouzdan
-    sigurno = !!izvedeno && izvedeno.n >= 3;
-  }
-  if (!ulica.trim()) ulica = sirovo;
-  return { ulica: ulica.trim(), mjesto: mjesto.trim(), sigurno };
-}
-
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const dkey = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const datumO = (o: Order) => new Date(o.confirmed_at || o.created_at);
+
+/* Poštanski — ostaju samo cifre. "76300 Bijeljina" → "76300"
+   Pazi na pozivni broj: "+387 75300" ne smije postati "38775". */
+function ocistiPostu(s: string): { posta: string; skracena: boolean; sumnjiva: boolean } {
+  let c = (s || "").replace(/\D/g, "");
+  if (c.startsWith("00387")) c = c.slice(5);
+  else if (c.startsWith("387") && c.length > 5) c = c.slice(3);
+  const skracena = c.length > 5;
+  const posta = skracena ? c.slice(0, 5) : c;
+  // bh. poštanski brojevi idu od 70000 do 89999
+  const sumnjiva = posta.length === 5 && !/^[78]/.test(posta);
+  return { posta, skracena, sumnjiva };
+}
 
 /* Dijeli listu na n ravnomjernih grupa: 32 na 3 → 11, 11, 10 */
 function podijeli<T>(niz: T[], n: number): T[][] {
@@ -173,7 +132,6 @@ function formatTel(t: string) {
   if (s.length === 8) return `${s.slice(0,2)}/${s.slice(2,5)}-${s.slice(5)}`;
   return t || "";
 }
-
 
 /* ─── Pisanje .xlsx fajla bez ijedne biblioteke ───
    .xlsx je ZIP s par XML fajlova. Pišemo ga ručno da ne ovisimo
@@ -314,15 +272,17 @@ function napraviXlsx(redovi: (string | number | null)[][], sirine: number[]): Bl
 }
 
 export default function Posta() {
-  const [orders, setOrders] = useState<Order[]>([]);
   const [svi, setSvi] = useState<Order[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
   const [redovi, setRedovi] = useState<Red[]>([]);
   const [post, setPost] = useState<Post>(ZADANO);
+  const [sifre, setSifre] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [greska, setGreska] = useState<string | null>(null);
   const [poruka, setPoruka] = useState<string | null>(null);
   const [radi, setRadi] = useState(false);
   const [otvPost, setOtvPost] = useState(false);
+  const [otvSif, setOtvSif] = useState(false);
   const [izvezen, setIzvezen] = useState(false);
   const [nemaKolone, setNemaKolone] = useState(false);
   const [filterD, setFilterD] = useState<string>("sve");
@@ -333,14 +293,26 @@ export default function Posta() {
 
   useEffect(() => {
     try {
-      const s = localStorage.getItem("posta_postavke");
-      if (s) setPost({ ...ZADANO, ...JSON.parse(s) });
+      const a = localStorage.getItem("posta_postavke");
+      if (a) setPost({ ...ZADANO, ...JSON.parse(a) });
+      const b = localStorage.getItem("posta_sifre");
+      if (b) setSifre(JSON.parse(b));
     } catch {}
   }, []);
+
   const snimiPost = (p: Post) => {
     setPost(p);
     try { localStorage.setItem("posta_postavke", JSON.stringify(p)); } catch {}
   };
+  const snimiSifre = (s: Record<string, string>) => {
+    setSifre(s);
+    try { localStorage.setItem("posta_sifre", JSON.stringify(s)); } catch {}
+  };
+
+  /* Konačna šifra za artikal: tvoja izmjena → naša lista → izvedena iz slug-a */
+  const sifraZa = useCallback(
+    (src: string) => (sifre[src] ?? SIFRE[src] ?? autoSifra(src)).trim() || "ART",
+    [sifre]);
 
   const ucitaj = useCallback(async () => {
     setLoading(true); setGreska(null); setIzvezen(false); setPoruka(null);
@@ -356,12 +328,9 @@ export default function Posta() {
 
   useEffect(() => { ucitaj(); }, [ucitaj]);
 
-  const mapaGradova = useMemo(() => izvediGradove(svi), [svi]);
-
   const potvrdjene = useMemo(
     () => svi.filter((o) => o.status === "potvrdjena"), [svi]);
 
-  /* Dostupni datumi — samo oni na kojima stvarno ima nečega */
   const datumi = useMemo(() => {
     const m: Record<string, number> = {};
     potvrdjene
@@ -370,13 +339,11 @@ export default function Posta() {
     return Object.entries(m).sort((a, b) => b[0].localeCompare(a[0]));
   }, [potvrdjene, sPoslanim, nemaKolone]);
 
-  /* Sve starije od 14 dana ide pod "Starije" da ne zatrpava traku */
   const granicaK = useMemo(() => dkey(new Date(Date.now() - 14 * 864e5)), []);
   const noviji = useMemo(() => datumi.filter(([k]) => k >= granicaK), [datumi, granicaK]);
   const stariji = useMemo(() => datumi.filter(([k]) => k < granicaK), [datumi, granicaK]);
   const starijihBr = useMemo(() => stariji.reduce((a, d) => a + d[1], 0), [stariji]);
 
-  /* Otvara se na zadnjem danu koji ima pošiljki, ne na svemu od pamtivijeka */
   useEffect(() => {
     if (samPostavio || !datumi.length) return;
     setFilterD(noviji.length ? noviji[0][0] : datumi[0][0]);
@@ -392,42 +359,23 @@ export default function Posta() {
     setPotvrdiCiscenje(false);
   }, [potvrdjene, filterD, sPoslanim, nemaKolone, granicaK]);
 
-  /* Skida stare s liste — upisuje samo exported_at, status ostaje netaknut
-     pa se ništa u dashboardu i analitici ne mijenja. */
-  async function sakrijStarije() {
-    setRadi(true); setGreska(null); setPoruka(null);
-    try {
-      const ids = orders.map((o) => o.id);
-      const sad = new Date().toISOString();
-      for (let i = 0; i < ids.length; i += 200) {
-        const { error } = await supabase.from("orders")
-          .update({ exported_at: sad }).in("id", ids.slice(i, i + 200));
-        if (error) throw error;
-      }
-      setPoruka(`${ids.length} starih narudžbi sklonjeno s liste. Status im je ostao isti.`);
-      setPotvrdiCiscenje(false);
-      await ucitaj();
-    } catch (e: any) {
-      setGreska(e?.message || "Greška pri označavanju.");
-    }
-    setRadi(false);
-  }
-
+  /* Adresa ide kako je kupac upisao — pošta sama izvlači grad iz broja */
   useEffect(() => {
     setRedovi(orders.map((o) => {
-      const { ulica, mjesto, sigurno } = razdvoji(o, mapaGradova);
+      const { posta, skracena, sumnjiva } = ocistiPostu(o.postal_code);
       return {
-        id: o.id,
+        id: o.id, src: o.source,
         naziv: (o.full_name || "").trim(),
-        ulica, posta: (o.postal_code || "").trim(), mjesto,
+        ulica: (o.address_place || "").trim(),
+        posta, postaUpitna: skracena || sumnjiva,
         telefon: formatTel(o.phone),
         masa: post.maseArtikla[o.source] ?? post.masa,
-        opis: (o.product_name || o.source || "Roba").trim(),
+        opis: `1X ${sifraZa(o.source)}`,
         iznos: Number((o.total || 0).toFixed(2)),
-        sigurno, iskljucen: false,
+        iskljucen: false,
       };
     }));
-  }, [orders, mapaGradova, post.masa, post.maseArtikla]);
+  }, [orders, post.masa, post.maseArtikla, sifraZa]);
 
   const izmijeni = (id: string, polje: keyof Red, v: any) =>
     setRedovi((p) => p.map((r) => r.id === id ? { ...r, [polje]: v } : r));
@@ -435,41 +383,42 @@ export default function Posta() {
   const problemi = useCallback((r: Red) => {
     const p: string[] = [];
     if (!r.naziv) p.push("nema imena");
-    if (!r.ulica) p.push("nema ulice");
-    if (!r.mjesto) p.push("nema mjesta");
-    if (!/^\d{5}$/.test(r.posta)) p.push("poštanski broj");
+    if (!r.ulica) p.push("nema adrese");
+    if (r.posta.length !== 5) p.push("poštanski broj");
     if ((r.telefon || "").replace(/\D/g, "").length < 8) p.push("telefon");
     if (!r.iznos || r.iznos <= 0) p.push("iznos");
     if (!r.masa || r.masa <= 0) p.push("masa");
+    if (!r.opis.trim()) p.push("opis");
     return p;
   }, []);
 
   const aktivni = redovi.filter((r) => !r.iskljucen);
-  const slabi = aktivni.filter((r) => problemi(r).length > 0 || !r.sigurno);
   const blokirani = aktivni.filter((r) => problemi(r).length > 0);
+  const skraceni = aktivni.filter((r) => r.postaUpitna && !problemi(r).length);
   const ukupnoOtkup = aktivni.reduce((s, r) => s + r.iznos, 0);
+  const artikala = new Set(aktivni.map((r) => r.src)).size;
+  const srcUIzboru = useMemo(
+    () => Array.from(new Set(orders.map((o) => o.source))).sort(), [orders]);
 
   async function izvezi() {
     if (!aktivni.length) return;
     setRadi(true); setPoruka(null); setGreska(null);
     try {
       const grupe = podijeli(aktivni, Math.max(1, Math.min(brFajlova, aktivni.length)));
-      const oznaka = filterD !== "sve" ? filterD : dkey(new Date());
+      const oznaka = filterD !== "sve" && filterD !== "starije" ? filterD : dkey(new Date());
 
       for (let i = 0; i < grupe.length; i++) {
         const tablica: (string | number | null)[][] = [ZAGLAVLJE];
         grupe[i].forEach((r) => {
           tablica.push([
-            r.naziv, r.ulica, Number(r.posta) || r.posta, r.mjesto, r.naziv,
+            r.naziv, r.ulica, Number(r.posta), null, r.naziv,
             r.telefon, r.id, post.vrsta, Number(r.masa), post.paketa,
             Number(r.iznos), r.opis, null, Number(r.iznos), post.povratnica,
             post.osiguranje, post.otvaranje, post.vikend, post.zamjenska, post.ambalaza,
           ]);
         });
 
-        const b = napraviXlsx(tablica,
-          [26,30,13,18,20,16,24,14,13,12,12,30,16,15,15,15,22,18,20,18]);
-
+        const b = napraviXlsx(tablica, SIRINE);
         const a = document.createElement("a");
         a.href = URL.createObjectURL(b);
         a.download = grupe.length > 1
@@ -480,7 +429,6 @@ export default function Posta() {
         document.body.removeChild(a);
         const url = a.href;
         setTimeout(() => URL.revokeObjectURL(url), 4000);
-        // razmak da browser ne odbije drugo skidanje
         if (i < grupe.length - 1) await new Promise((r) => setTimeout(r, 800));
       }
 
@@ -499,11 +447,32 @@ export default function Posta() {
     setRadi(true); setPoruka(null);
     try {
       const ids = aktivni.map((r) => r.id);
-      const podaci: any = { status: "otkucano" };
-      if (!nemaKolone) podaci.exported_at = new Date().toISOString();
-      const { error } = await supabase.from("orders").update(podaci).in("id", ids);
-      if (error) throw error;
+      const p: any = { status: "otkucano" };
+      if (!nemaKolone) p.exported_at = new Date().toISOString();
+      for (let i = 0; i < ids.length; i += 200) {
+        const { error } = await supabase.from("orders").update(p).in("id", ids.slice(i, i + 200));
+        if (error) throw error;
+      }
       setPoruka(`${ids.length} narudžbi prebačeno u "otkucano".`);
+      await ucitaj();
+    } catch (e: any) {
+      setGreska(e?.message || "Greška pri označavanju.");
+    }
+    setRadi(false);
+  }
+
+  async function sakrijStarije() {
+    setRadi(true); setGreska(null); setPoruka(null);
+    try {
+      const ids = orders.map((o) => o.id);
+      const sad = new Date().toISOString();
+      for (let i = 0; i < ids.length; i += 200) {
+        const { error } = await supabase.from("orders")
+          .update({ exported_at: sad }).in("id", ids.slice(i, i + 200));
+        if (error) throw error;
+      }
+      setPoruka(`${ids.length} starih narudžbi sklonjeno s liste. Status im je ostao isti.`);
+      setPotvrdiCiscenje(false);
       await ucitaj();
     } catch (e: any) {
       setGreska(e?.message || "Greška pri označavanju.");
@@ -620,6 +589,19 @@ export default function Posta() {
         .og2{display:grid;grid-template-columns:1fr 1fr;gap:9px}
         .og3{display:grid;grid-template-columns:90px 1fr;gap:9px;margin-top:9px}
         .og4{display:grid;grid-template-columns:1fr 90px;gap:9px;margin-top:9px}
+        .sfg{display:grid;grid-template-columns:1fr;gap:10px;margin-top:16px}
+        @media(min-width:700px){.sfg{grid-template-columns:1fr 1fr}}
+        @media(min-width:1100px){.sfg{grid-template-columns:1fr 1fr 1fr}}
+        .sfr{display:flex;align-items:center;gap:10px;background:#141822;border:1px solid #1d212c;
+          border-radius:10px;padding:10px 12px}
+        .sfn{flex:1;min-width:0;font-size:11.5px;color:#79839a;font-weight:600;
+          white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        .sfi{width:118px;flex-shrink:0;background:#0e1016;border:1px solid #272c3a;border-radius:8px;
+          padding:8px 10px;font-family:ui-monospace,monospace;font-size:12.5px;font-weight:700;
+          color:#fff;outline:none;text-align:center}
+        .sfi:focus{border-color:#60a5fa}
+        .sfp{font-size:11px;color:#34d399;font-weight:700;width:86px;flex-shrink:0;text-align:right;
+          font-family:ui-monospace,monospace}
         .tag{display:inline-block;font-size:10px;font-weight:800;padding:3px 8px;border-radius:50px;
           text-transform:uppercase;letter-spacing:.05em;margin-bottom:9px}
         .tag.w{background:rgba(251,191,36,.13);color:#fbbf24}
@@ -684,15 +666,15 @@ export default function Posta() {
                 <div className="kv num">{ukupnoOtkup.toFixed(2)}</div>
                 <div className="ks">KM ukupno</div>
               </div>
-              <div className={`k${slabi.length ? " o" : ""}`}>
-                <div className="kl">Za provjeru</div>
-                <div className="kv num">{slabi.length}</div>
-                <div className="ks">{slabi.length ? "pogledaj narančaste" : "sve čisto"}</div>
+              <div className={`k${blokirani.length ? " o" : ""}`}>
+                <div className="kl">Za ispravku</div>
+                <div className="kv num">{blokirani.length}</div>
+                <div className="ks">{blokirani.length ? "pogledaj crvene" : "sve čisto"}</div>
               </div>
               <div className="k">
-                <div className="kl">Gradova poznato</div>
-                <div className="kv num">{Object.keys(mapaGradova).length}</div>
-                <div className="ks">iz tvojih narudžbi</div>
+                <div className="kl">Artikala</div>
+                <div className="kv num">{artikala}</div>
+                <div className="ks">različitih u ovom exportu</div>
               </div>
             </div>
 
@@ -723,6 +705,7 @@ export default function Posta() {
                   </button>
                 )}
               </div>
+
               {filterD === "starije" && orders.length > 0 && (
                 <div className="old">
                   <div className="oldt">
@@ -746,12 +729,44 @@ export default function Posta() {
                   )}
                 </div>
               )}
+
               {!nemaKolone && (
                 <label className="chk">
                   <input type="checkbox" checked={sPoslanim}
                     onChange={(e) => setSPoslanim(e.target.checked)} />
                   Prikaži i one koje sam već poslao
                 </label>
+              )}
+            </div>
+
+            <div className="c">
+              <div className="ch" onClick={() => setOtvSif(!otvSif)} style={{ cursor: "pointer" }}>
+                <div>
+                  <div className="ct">Šifre artikala</div>
+                  <div className="cs">
+                    {srcUIzboru.length
+                      ? `${srcUIzboru.map((s) => sifraZa(s)).slice(0, 3).join(" · ")}${srcUIzboru.length > 3 ? " · …" : ""}`
+                      : "nema artikala u ovom izboru"}
+                  </div>
+                </div>
+                <div style={{ color: "#525c73", fontSize: "12px" }}>{otvSif ? "▲" : "▼"}</div>
+              </div>
+              {otvSif && (
+                <>
+                  <div className="cs" style={{ marginTop: "14px" }}>
+                    Ovo ide u kolonu Opis pošiljke. Promijeni kako ti odgovara — pamti se u pregledniku.
+                  </div>
+                  <div className="sfg">
+                    {srcUIzboru.map((src) => (
+                      <div className="sfr" key={src}>
+                        <span className="sfn" title={src}>{src}</span>
+                        <input className="sfi" value={sifre[src] ?? SIFRE[src] ?? autoSifra(src)}
+                          onChange={(e) => snimiSifre({ ...sifre, [src]: e.target.value })} />
+                        <span className="sfp">1X {sifraZa(src)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
 
@@ -796,8 +811,8 @@ export default function Posta() {
                     Masa po artiklu — ostavi prazno da koristi {post.masa} kg
                   </div>
                   <div className="pg">
-                    {Array.from(new Set(orders.map((o) => o.source))).map((src) => (
-                      <div className="f" key={src}><label className="fl">{src}</label>
+                    {srcUIzboru.map((src) => (
+                      <div className="f" key={src}><label className="fl">{sifraZa(src)}</label>
                         <input className="fi" type="number" step="0.1"
                           placeholder={String(post.masa)}
                           value={post.maseArtikla[src] ?? ""}
@@ -813,7 +828,7 @@ export default function Posta() {
               )}
             </div>
 
-            {aktivni.length === 0 && redovi.length === 0 ? (
+            {redovi.length === 0 ? (
               <div className="empty">
                 {filterD !== "sve"
                   ? "Na taj dan nema potvrđenih narudžbi za slanje."
@@ -824,25 +839,28 @@ export default function Posta() {
               </div>
             ) : (
               <>
-                {slabi.length > 0 && (
+                {skraceni.length > 0 && (
                   <div className="nt w1">
-                    {slabi.length} {slabi.length === 1 ? "pošiljka traži" : "pošiljki traže"} tvoju provjeru —
-                    adresu nisam mogao pouzdano razdvojiti na ulicu i mjesto. Ispravi ih dolje prije skidanja.
+                    Kod {skraceni.length} {skraceni.length === 1 ? "pošiljke" : "pošiljki"} poštanski
+                    broj izgleda sumnjivo — ili je imao viška cifara, ili ne počinje sa 7 ili 8
+                    kako idu bh. brojevi. Provjeri ih prije skidanja.
                   </div>
                 )}
 
                 <div className="og">
                   {redovi.map((r) => {
                     const p = problemi(r);
-                    const kl = r.iskljucen ? "o off" : p.length ? "o bad" : !r.sigurno ? "o warn" : "o";
+                    const kl = r.iskljucen ? "o off" : p.length ? "o bad"
+                      : r.postaUpitna ? "o warn" : "o";
                     return (
                       <div className={kl} key={r.id}>
                         {!r.iskljucen && p.length > 0 && <span className="tag b">{p.join(" · ")}</span>}
-                        {!r.iskljucen && !p.length && !r.sigurno && <span className="tag w">provjeri mjesto</span>}
+                        {!r.iskljucen && !p.length && r.postaUpitna &&
+                          <span className="tag w">provjeri poštanski broj</span>}
                         <div className="oh">
                           <div style={{ minWidth: 0 }}>
                             <div className="oi">{r.naziv || "— bez imena —"}</div>
-                            <div className="om">{r.opis}</div>
+                            <div className="om">{r.src}</div>
                           </div>
                           <div className="op">{r.iznos.toFixed(2)} KM</div>
                         </div>
@@ -857,16 +875,17 @@ export default function Posta() {
                         </div>
                         <div className="og3">
                           <div className="f"><label className="fl">Pošta</label>
-                            <input className={`fi${!/^\d{5}$/.test(r.posta) ? " bad" : ""}`} value={r.posta}
-                              onChange={(e) => izmijeni(r.id, "posta", e.target.value)} /></div>
-                          <div className="f"><label className="fl">Mjesto / Grad</label>
-                            <input className={`fi${!r.mjesto ? " bad" : ""}`} value={r.mjesto}
-                              onChange={(e) => izmijeni(r.id, "mjesto", e.target.value)} /></div>
-                        </div>
-                        <div className="og4">
-                          <div className="f"><label className="fl">Ulica i broj</label>
+                            <input className={`fi${r.posta.length !== 5 ? " bad" : ""}`} value={r.posta}
+                              inputMode="numeric"
+                              onChange={(e) => izmijeni(r.id, "posta", e.target.value.replace(/\D/g, "").slice(0, 5))} /></div>
+                          <div className="f"><label className="fl">Adresa (kako je kupac upisao)</label>
                             <input className={`fi${!r.ulica ? " bad" : ""}`} value={r.ulica}
                               onChange={(e) => izmijeni(r.id, "ulica", e.target.value)} /></div>
+                        </div>
+                        <div className="og4">
+                          <div className="f"><label className="fl">Opis pošiljke</label>
+                            <input className={`fi${!r.opis.trim() ? " bad" : ""}`} value={r.opis}
+                              onChange={(e) => izmijeni(r.id, "opis", e.target.value)} /></div>
                           <div className="f"><label className="fl">Masa</label>
                             <input className="fi" type="number" step="0.1" value={r.masa}
                               onChange={(e) => izmijeni(r.id, "masa", Number(e.target.value))} /></div>
