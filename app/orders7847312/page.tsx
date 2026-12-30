@@ -19,24 +19,14 @@ const CARD_BORDER: Record<string, string> = {
 
 const PO_STRANI = 60;
 
-/* Supabase vraća najviše 1000 redova po upitu — bez ovoga
-   starije narudžbe tiho nestanu s liste. */
-async function fetchAll(): Promise<any[]> {
-  const n = 1000;
-  let od = 0;
-  const sve: any[] = [];
-  for (;;) {
-    const { data, error } = await supabase
-      .from("orders").select("*")
-      .order("created_at", { ascending: false })
-      .range(od, od + n - 1);
-    if (error) throw error;
-    if (!data || !data.length) break;
-    sve.push(...data);
-    if (data.length < n) break;
-    od += n;
-  }
-  return sve;
+/* Namjerno bez stranica — ova stranica je za tekući rad, pa vuče
+   samo najnovije narudžbe. Kompletnu bazu gledaju /analitika i /posta. */
+async function fetchNajnovije(): Promise<any[]> {
+  const { data, error } = await supabase
+    .from("orders").select("*")
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  return data || [];
 }
 
 /* Poštanski — ostaju samo cifre, bez pozivnog broja države */
@@ -75,7 +65,7 @@ export default function OrdersPage() {
   async function fetchOrders() {
     setLoading(true); setGreska(null);
     try {
-      setOrders(await fetchAll());
+      setOrders(await fetchNajnovije());
     } catch (e: any) {
       setGreska(e?.message || "Greška pri učitavanju.");
     }
