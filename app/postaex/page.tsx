@@ -21,7 +21,7 @@ type Order = {
 
 type Red = {
   id: string; src: string;
-  naziv: string; ulica: string; posta: string;
+  naziv: string; proizvod: string; ulica: string; posta: string;
   telefon: string; masa: number; opis: string; iznos: number;
   postaUpitna: boolean; poklon: boolean; iskljucen: boolean;
 };
@@ -51,6 +51,10 @@ const ZAGLAVLJE = [
 ];
 
 const SIRINE = [26,30,13,18,20,16,24,14,13,12,12,30,16,15,15,15,22,18,20,18];
+
+/* Neki preglednici nemaju bs-BA i ispišu "2027 M01 1" umjesto datuma */
+const MJESECI = ["januar","februar","mart","april","maj","juni",
+  "juli","august","septembar","oktobar","novembar","decembar"];
 
 /* Šifre artikala — bez imena brenda. Sve je promjenjivo u panelu
    na stranici, ovo su samo početne vrijednosti. */
@@ -295,6 +299,8 @@ export default function Posta() {
   const [potvrdiCiscenje, setPotvrdiCiscenje] = useState(false);
   const [fajlovi, setFajlovi] = useState<{ ime: string; blob: Blob; n: number }[]>([]);
   const [skinuti, setSkinuti] = useState<string[]>([]);
+  const [kopirano, setKopirano] = useState(false);
+  const [otvSpisak, setOtvSpisak] = useState(true);
 
   useEffect(() => {
     try {
@@ -374,6 +380,7 @@ export default function Posta() {
       return {
         id: o.id, src: o.source,
         naziv: (o.full_name || "").trim(),
+        proizvod: (o.product_name || "").trim(),
         ulica: (o.address_place || "").trim(),
         posta, postaUpitna: skracena || sumnjiva, poklon,
         telefon: formatTel(o.phone),
@@ -406,6 +413,63 @@ export default function Posta() {
   const ukupnoOtkup = aktivni.reduce((s, r) => s + r.iznos, 0);
   const artikala = new Set(aktivni.map((r) => r.src)).size;
   const sPoklonom = aktivni.filter((r) => r.poklon).length;
+
+  /* Spisak za naručivanje robe — zbraja po artiklu, poklone posebno */
+  const spisak = useMemo(() => {
+    const m: Record<string, { sifra: string; naziv: string; n: number }> = {};
+    aktivni.forEach((r) => {
+      if (!m[r.src]) m[r.src] = { sifra: sifraZa(r.src), naziv: r.proizvod, n: 0 };
+      m[r.src].n += 1;
+    });
+    return Object.values(m).sort((a, b) => b.n - a.n || a.sifra.localeCompare(b.sifra));
+  }, [aktivni, sifraZa]);
+
+  const datumSpiska = useMemo(() => {
+    const d = filterD !== "sve" && filterD !== "starije"
+      ? new Date(filterD + "T12:00:00") : new Date();
+    return `${d.getDate()}. ${MJESECI[d.getMonth()]} ${d.getFullYear()}.`;
+  }, [filterD]);
+
+  function tekstSpiska() {
+    const l = [`SPISAK — ${datumSpiska}`, ""];
+    spisak.forEach((a) =>
+      l.push(`${a.n}x ${a.sifra}${a.naziv && a.naziv !== a.sifra ? ` — ${a.naziv}` : ""}`));
+    if (sPoklonom) { l.push(""); l.push(`${sPoklonom}x POKLON`); }
+    l.push("");
+    l.push(`Ukupno: ${aktivni.length} artikala${sPoklonom ? `, ${sPoklonom} poklona` : ""}`);
+    return l.join("\n");
+  }
+
+  async function kopirajSpisak() {
+    const t = tekstSpiska();
+    try {
+      await navigator.clipboard.writeText(t);
+      setKopirano(true); setTimeout(() => setKopirano(false), 2200);
+      return;
+    } catch {}
+    // stariji preglednici ili stranica bez https
+    const ta = document.createElement("textarea");
+    ta.value = t; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    try {
+      document.execCommand("copy");
+      setKopirano(true); setTimeout(() => setKopirano(false), 2200);
+    } catch {
+      setGreska("Preglednik ne da kopiranje — skini spisak kao .txt.");
+    }
+    document.body.removeChild(ta);
+  }
+
+  function skiniSpisak() {
+    const b = new Blob(["\uFEFF" + tekstSpiska()], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(b);
+    const a = document.createElement("a");
+    a.href = url;
+    const o = filterD !== "sve" && filterD !== "starije" ? filterD : dkey(new Date());
+    a.download = `spisak-${o}.txt`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 6000);
+  }
   const srcUIzboru = useMemo(
     () => Array.from(new Set(orders.map((o) => o.source))).sort(), [orders]);
 
@@ -664,6 +728,34 @@ export default function Posta() {
           font-family:inherit;font-size:14px;font-weight:700;padding:14px 20px;border-radius:11px;
           cursor:pointer;flex:1;min-width:200px}
         .bm:disabled{opacity:.4;cursor:not-allowed}
+        .sp-c{border-color:#2a3550;background:linear-gradient(160deg,#0d1220,#0e1016)}
+        .sp-a{display:flex;gap:6px;align-items:center;flex-shrink:0}
+        .spb2{background:#141822;border:1px solid #2f3647;color:#9aa4ba;font-family:inherit;
+          font-size:12px;font-weight:700;padding:8px 12px;border-radius:8px;cursor:pointer;
+          white-space:nowrap}
+        .spb2:hover{color:#fff;border-color:#3f4759}
+        .spb2.ok{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.4);color:#34d399}
+        .spx{background:transparent;border:none;color:#525c73;font-size:12px;cursor:pointer;
+          padding:8px 4px;font-family:inherit}
+        .sl{margin-top:15px;border-top:1px solid #1d212c;padding-top:13px}
+        .sli{display:flex;align-items:baseline;gap:11px;padding:9px 11px;border-radius:9px}
+        .sli:nth-child(odd){background:#11141c}
+        .slk{font-family:'Outfit',sans-serif;font-size:19px;font-weight:800;color:#fff;
+          min-width:52px;text-align:right;flex-shrink:0;font-variant-numeric:tabular-nums}
+        .sls{font-family:ui-monospace,monospace;font-size:13px;font-weight:700;color:#60a5fa;
+          min-width:88px;flex-shrink:0}
+        .sln{font-size:12.5px;color:#79839a;font-weight:500;min-width:0;overflow:hidden;
+          text-overflow:ellipsis;white-space:nowrap}
+        .sli.pk2{background:rgba(167,139,250,.09);margin-top:7px;
+          border:1px solid rgba(167,139,250,.24)}
+        .sli.pk2 .sls{color:#c4b5fd}
+        .slz{margin-top:13px;padding-top:12px;border-top:1px solid #1d212c;font-size:12.5px;
+          color:#79839a;font-weight:600}
+        .slz b{color:#fff;font-size:14px}
+        @media(max-width:520px){
+          .sls{min-width:0}
+          .sln{display:none}
+        }
         .fw{width:100%;background:#0b0d12;border:1px solid #272c3a;border-radius:13px;
           padding:13px;margin-bottom:13px}
         .fwh{display:flex;align-items:center;justify-content:space-between;gap:10px;
@@ -806,6 +898,49 @@ export default function Posta() {
                 </label>
               )}
             </div>
+
+            {spisak.length > 0 && (
+              <div className="c sp-c">
+                <div className="ch">
+                  <div>
+                    <div className="ct">📋 Spisak za naručivanje</div>
+                    <div className="cs">{datumSpiska} · {aktivni.length} pošiljki</div>
+                  </div>
+                  <div className="sp-a">
+                    <button className={`spb2${kopirano ? " ok" : ""}`} onClick={kopirajSpisak}>
+                      {kopirano ? "✓ Kopirano" : "📋 Kopiraj"}
+                    </button>
+                    <button className="spb2" onClick={skiniSpisak}>↓ .txt</button>
+                    <button className="spx" onClick={() => setOtvSpisak(!otvSpisak)}>
+                      {otvSpisak ? "▲" : "▼"}
+                    </button>
+                  </div>
+                </div>
+
+                {otvSpisak && (
+                  <div className="sl">
+                    {spisak.map((a) => (
+                      <div className="sli" key={a.sifra + a.naziv}>
+                        <span className="slk">{a.n}×</span>
+                        <span className="sls">{a.sifra}</span>
+                        <span className="sln">{a.naziv || "—"}</span>
+                      </div>
+                    ))}
+                    {sPoklonom > 0 && (
+                      <div className="sli pk2">
+                        <span className="slk">{sPoklonom}×</span>
+                        <span className="sls">POKLON</span>
+                        <span className="sln">poklon paketi</span>
+                      </div>
+                    )}
+                    <div className="slz">
+                      Ukupno <b>{aktivni.length}</b> artikala
+                      {sPoklonom > 0 && <> · <b>{sPoklonom}</b> poklona</>}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="c">
               <div className="ch" onClick={() => setOtvSif(!otvSif)} style={{ cursor: "pointer" }}>
