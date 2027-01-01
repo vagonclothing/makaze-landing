@@ -52,6 +52,10 @@ const ZAGLAVLJE = [
 
 const SIRINE = [26,30,13,18,20,16,24,14,13,12,12,30,16,15,15,15,22,18,20,18];
 
+/* Neki preglednici nemaju bs-BA i ispišu "2027 M01 1" umjesto datuma */
+const MJESECI = ["januar","februar","mart","april","maj","juni",
+  "juli","august","septembar","oktobar","novembar","decembar"];
+
 /* Šifre artikala — bez imena brenda. Sve je promjenjivo u panelu
    na stranici, ovo su samo početne vrijednosti. */
 const SIFRE: Record<string, string> = {
@@ -423,7 +427,7 @@ export default function Posta() {
   const datumSpiska = useMemo(() => {
     const d = filterD !== "sve" && filterD !== "starije"
       ? new Date(filterD + "T12:00:00") : new Date();
-    return d.toLocaleDateString("bs-BA", { day: "numeric", month: "long", year: "numeric" });
+    return `${d.getDate()}. ${MJESECI[d.getMonth()]} ${d.getFullYear()}.`;
   }, [filterD]);
 
   function tekstSpiska() {
